@@ -1,0 +1,4 @@
+config.json
+config_sync.log
+__pycache__/
+*.pyc

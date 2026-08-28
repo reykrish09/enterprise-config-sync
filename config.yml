@@ -1,0 +1,4 @@
+platform_a_url: "https://jsonplaceholder.typicode.com/posts/1"
+platform_b_url: "https://jsonplaceholder.typicode.com/posts"
+target_environment: "production"
+timeout: 10
