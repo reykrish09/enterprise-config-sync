@@ -54,3 +54,9 @@ pip install -r requirements.txt
 
 python config\_sync.py
 
+\## Validation
+
+
+
+The sync workflow validates Platform A configuration using JSON Schema before sending data to Platform B.
+
