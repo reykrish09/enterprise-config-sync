@@ -1,8 +1,13 @@
 import requests
 import yaml
 import logging
+import time
 from jsonschema import validate, ValidationError
 
+
+# -------------------------------------------------
+# Logging configuration
+# -------------------------------------------------
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 with open("config.yml", "r") as file:
     app_config = yaml.safe_load(file)
+
 platform_a_url = app_config["platform_a_url"]
 platform_b_url = app_config["platform_b_url"]
 target_environment = app_config["target_environment"]
@@ -39,7 +45,13 @@ try:
     )
 
     response_a.raise_for_status()
-    config = response_a.json()
+
+    try:
+        config = response_a.json()
+
+    except requests.exceptions.JSONDecodeError:
+        logger.error("Platform A returned invalid JSON")
+        raise SystemExit(1)
 
     logger.info("Platform A configuration retrieved successfully")
 
@@ -106,37 +118,106 @@ logger.info("Platform A data transformed to Platform B format")
 
 # -------------------------------------------------
 # Step 4: Send configuration to Platform B
+#         with retry logic
 # -------------------------------------------------
 
-try:
-    response_b = requests.post(
-        platform_b_url,
-        json=payload,
-        timeout=request_timeout
-    )
+max_retries = 3
 
-    response_b.raise_for_status()
+for attempt in range(1, max_retries + 1):
 
-except requests.exceptions.Timeout:
-    logger.error("Platform B request timed out")
-    raise SystemExit(1)
+    try:
+        response_b = requests.post(
+            platform_b_url,
+            json=payload,
+            timeout=request_timeout
+        )
 
-except requests.exceptions.RequestException as error:
-    logger.error(f"Platform B sync failed: {error}")
-    raise SystemExit(1)
+        # Authentication failures
+        if response_b.status_code == 401:
+            logger.error("Authentication failed: Unauthorized")
+            raise SystemExit(1)
+
+        elif response_b.status_code == 403:
+            logger.error("Authentication failed: Forbidden")
+            raise SystemExit(1)
+
+        # Temporary server failures - retry
+        elif response_b.status_code in [500, 502, 503, 504]:
+
+            logger.warning(
+                f"Temporary server error {response_b.status_code}. "
+                f"Attempt {attempt}/{max_retries}"
+            )
+
+            if attempt < max_retries:
+                logger.info("Retrying in 2 seconds...")
+                time.sleep(2)
+                continue
+
+            logger.error("Maximum retries reached")
+            raise SystemExit(1)
+
+        # Other HTTP errors
+        response_b.raise_for_status()
+
+        # Request successful
+        break
+
+    except requests.exceptions.Timeout:
+
+        logger.warning(
+            f"Platform B request timed out. "
+            f"Attempt {attempt}/{max_retries}"
+        )
+
+        if attempt < max_retries:
+            logger.info("Retrying in 2 seconds...")
+            time.sleep(2)
+            continue
+
+        logger.error("Maximum retries reached after timeout")
+        raise SystemExit(1)
+
+    except requests.exceptions.ConnectionError as error:
+
+        logger.warning(
+            f"Platform B connection failed. "
+            f"Attempt {attempt}/{max_retries}: {error}"
+        )
+
+        if attempt < max_retries:
+            logger.info("Retrying in 2 seconds...")
+            time.sleep(2)
+            continue
+
+        logger.error("Maximum retries reached after connection failure")
+        raise SystemExit(1)
+
+    except requests.exceptions.RequestException as error:
+        logger.error(f"Platform B sync failed: {error}")
+        raise SystemExit(1)
 
 
 # -------------------------------------------------
 # Step 5: Verify success
 # -------------------------------------------------
 
-if response_b.status_code == 201:
+if response_b.status_code in [200, 201]:
+
+    try:
+        response_data = response_b.json()
+
+    except requests.exceptions.JSONDecodeError:
+        logger.error("Platform B returned invalid JSON")
+        raise SystemExit(1)
+
     logger.info("Configuration synced successfully")
-    logger.info(f"Platform B response: {response_b.json()}")
+    logger.info(f"Platform B response: {response_data}")
 
 else:
     logger.error(
         f"Unexpected Platform B status: "
         f"{response_b.status_code}"
     )
+
     raise SystemExit(1)
